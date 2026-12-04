@@ -156,3 +156,7 @@ The files are created on first save and loaded automatically at startup. Delete 
 ## Author
 
 **iffath-chy** · [GitHub](https://github.com/iffath-chy)
+
+## License
+
+This project is licensed under the [MIT License](LICENSE).
