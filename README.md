@@ -155,6 +155,7 @@ The files are created on first save and loaded automatically at startup. Delete 
 
 ## Author
 
+**mone-esha** · [GitHub](· [GitHub](https://github.com/mone-esha))
 **iffath-chy** · [GitHub](https://github.com/iffath-chy)
 
 ## License
