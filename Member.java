@@ -5,6 +5,9 @@ import java.util.Date;
 
 public class Member implements Serializable
 {
+    // Pinned to the value of the original class so existing members.dat files still load
+    private static final long serialVersionUID = -2716675252166365130L;
+
     private String memberId;
     private String name;
     private String email;
