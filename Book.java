@@ -10,6 +10,9 @@ import java.util.Date;
 
 public class Book implements Serializable 
 {
+    
+    private static final long serialVersionUID = 4002460273878678386L;
+
     private String isbn;
     private String title;
     private String author;
@@ -53,10 +56,16 @@ public class Book implements Serializable
     public void setPublicationDate(Date publicationDate) { this.publicationDate = publicationDate; }
     
     public int getTotalCopies() { return totalCopies; }
-    public void setTotalCopies(int totalCopies) { 
-        this.totalCopies = totalCopies; 
-        this.availableCopies = totalCopies;
+    
+    public void setTotalCopies(int totalCopies) {
+        int onLoan = Math.max(0, this.totalCopies - this.availableCopies);
+        this.totalCopies = totalCopies;
+        this.availableCopies = Math.max(0, totalCopies - onLoan);
     }
+
+    public int getBorrowedCopies() { return Math.max(0, totalCopies - availableCopies); }
+
+    public boolean isAvailable() { return availableCopies > 0; }
     
     public int getAvailableCopies() { return availableCopies; }
     public void setAvailableCopies(int availableCopies) { this.availableCopies = availableCopies; }

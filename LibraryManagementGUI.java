@@ -38,11 +38,34 @@ public class LibraryManagementGUI extends JFrame {
     // Tabbed pane
     private JTabbedPane tabbedPane;
     
+    // Dashboard
+    private JPanel dashboardPanel;
+    
+    // Search / filter controls
+    private JTextField bookSearchField;
+    private JComboBox<Object> bookGenreFilter;
+    private JCheckBox bookAvailableOnly;
+    private JTextField memberSearchField;
+    private JComboBox<String> borrowingStatusFilter;
+    
+    // Status bar and unsaved-changes tracking
+    private JLabel statusBar;
+    private boolean unsavedChanges = false;
+    
+    private static final String ALL_GENRES = "All Genres";
+    private static final int DEFAULT_LOAN_DAYS = 14;
+    
     public LibraryManagementGUI() {
         setTitle("Library Management System");
-        setDefaultCloseOperation(JFrame.EXIT_ON_CLOSE);
-        setSize(1200, 700);
+        setDefaultCloseOperation(JFrame.DO_NOTHING_ON_CLOSE);
+        setSize(1280, 760);
         setLocationRelativeTo(null);
+        addWindowListener(new WindowAdapter() {
+            @Override
+            public void windowClosing(WindowEvent e) {
+                exitApplication();
+            }
+        });
         
         // Load data
         loadAllData();
@@ -58,16 +81,40 @@ public class LibraryManagementGUI extends JFrame {
         tabbedPane.setFont(new Font("Arial", Font.BOLD, 14));
         
         // Create tabs
+        tabbedPane.addTab("Dashboard", createDashboardPanel());
         tabbedPane.addTab("Books", createBooksPanel());
         tabbedPane.addTab("Members", createMembersPanel());
         tabbedPane.addTab("Borrowings", createBorrowingsPanel());
+        tabbedPane.addChangeListener(e -> {
+            if (tabbedPane.getSelectedIndex() == 0) refreshDashboard();
+        });
         
         // Menu bar
         JMenuBar menuBar = createMenuBar();
         setJMenuBar(menuBar);
         
+        // Status bar
+        statusBar = new JLabel(" ");
+        statusBar.setOpaque(true);
+        statusBar.setBackground(DARK_PURPLE);
+        statusBar.setForeground(Color.WHITE);
+        statusBar.setFont(new Font("Arial", Font.PLAIN, 12));
+        statusBar.setBorder(BorderFactory.createEmptyBorder(6, 12, 6, 12));
+        updateStatusBar();
+        
         mainPanel.add(tabbedPane, BorderLayout.CENTER);
+        mainPanel.add(statusBar, BorderLayout.SOUTH);
         add(mainPanel);
+    }
+    
+    // Services are cheap wrappers around the live lists, so they are created on demand
+    // (the lists are replaced when data is reloaded from disk).
+    private BorrowingService borrowingService() {
+        return new BorrowingService(books, members, borrowings);
+    }
+    
+    private BookSearchService searchService() {
+        return new BookSearchService(books);
     }
     
     private JMenuBar createMenuBar() {
@@ -82,21 +129,55 @@ public class LibraryManagementGUI extends JFrame {
         JMenuItem loadItem = new JMenuItem("Load Data");
         JMenuItem exitItem = new JMenuItem("Exit");
         
+        JMenu exportMenu = new JMenu("Export to CSV");
+        JMenuItem exportBooks = new JMenuItem("Books...");
+        JMenuItem exportMembers = new JMenuItem("Members...");
+        JMenuItem exportBorrowings = new JMenuItem("Borrowings...");
+        JMenuItem exportOverdue = new JMenuItem("Overdue Report...");
+        
         // Style menu items
         styleMenuItem(saveItem);
         styleMenuItem(loadItem);
         styleMenuItem(exitItem);
+        styleMenuItem(exportMenu);
+        styleMenuItem(exportBooks);
+        styleMenuItem(exportMembers);
+        styleMenuItem(exportBorrowings);
+        styleMenuItem(exportOverdue);
         
+        saveItem.setAccelerator(KeyStroke.getKeyStroke(KeyEvent.VK_S, Toolkit.getDefaultToolkit().getMenuShortcutKeyMaskEx()));
         saveItem.addActionListener(e -> saveAllData());
         loadItem.addActionListener(e -> {
+            if (unsavedChanges) {
+                int confirm = JOptionPane.showConfirmDialog(this,
+                    "Loading will discard your unsaved changes. Continue?",
+                    "Unsaved Changes", JOptionPane.YES_NO_OPTION);
+                if (confirm != JOptionPane.YES_OPTION) return;
+            }
             loadAllData();
+            unsavedChanges = false;
             refreshAllTables();
             JOptionPane.showMessageDialog(this, "Data loaded successfully!");
         });
-        exitItem.addActionListener(e -> System.exit(0));
+        exitItem.addActionListener(e -> exitApplication());
+        
+        exportBooks.addActionListener(e -> exportCsv("books.csv", ReportExporter.booksCsv(books)));
+        exportMembers.addActionListener(e -> exportCsv("members.csv", ReportExporter.membersCsv(members)));
+        exportBorrowings.addActionListener(e -> exportCsv("borrowings.csv",
+                ReportExporter.borrowingsCsv(borrowings, new Date())));
+        exportOverdue.addActionListener(e -> exportCsv("overdue-report.csv",
+                ReportExporter.overdueReportCsv(books, members, borrowings, new Date())));
+        
+        exportMenu.add(exportBooks);
+        exportMenu.add(exportMembers);
+        exportMenu.add(exportBorrowings);
+        exportMenu.addSeparator();
+        exportMenu.add(exportOverdue);
         
         fileMenu.add(saveItem);
         fileMenu.add(loadItem);
+        fileMenu.addSeparator();
+        fileMenu.add(exportMenu);
         fileMenu.addSeparator();
         fileMenu.add(exitItem);
         
@@ -119,17 +200,266 @@ public class LibraryManagementGUI extends JFrame {
         if (members == null) members = new ArrayList<>();
         if (borrowings == null) borrowings = new ArrayList<>();
         
+        // Loans that became overdue while the app was closed
+        borrowingService().refreshOverdueStatuses(new Date());
+        
         System.out.println("Loaded " + books.size() + " books, " + 
                           members.size() + " members, " + 
                           borrowings.size() + " borrowings");
     }
     
     private void saveAllData() {
+        persistData();
+        JOptionPane.showMessageDialog(this, "Data saved successfully!");
+    }
+    
+    private void persistData() {
         FileManager.saveBooks(books);
         FileManager.saveMembers(members);
         FileManager.saveBorrowings(borrowings);
-        JOptionPane.showMessageDialog(this, "Data saved successfully!");
+        unsavedChanges = false;
+        updateStatusBar();
     }
+    
+    /** Asks about unsaved changes, then closes the application. */
+    private void exitApplication() {
+        if (unsavedChanges) {
+            int choice = JOptionPane.showOptionDialog(this,
+                "You have unsaved changes. Save before exiting?",
+                "Unsaved Changes",
+                JOptionPane.YES_NO_CANCEL_OPTION, JOptionPane.WARNING_MESSAGE, null,
+                new String[]{"Save and Exit", "Exit Without Saving", "Cancel"}, "Save and Exit");
+            if (choice == 0) {
+                persistData();
+            } else if (choice != 1) {
+                return; // cancelled or dialog closed
+            }
+        }
+        dispose();
+        System.exit(0);
+    }
+    
+    private void exportCsv(String suggestedName, String csv) {
+        JFileChooser chooser = new JFileChooser();
+        chooser.setSelectedFile(new java.io.File(suggestedName));
+        if (chooser.showSaveDialog(this) != JFileChooser.APPROVE_OPTION) return;
+        java.io.File file = chooser.getSelectedFile();
+        if (!file.getName().toLowerCase().endsWith(".csv")) {
+            file = new java.io.File(file.getParentFile(), file.getName() + ".csv");
+        }
+        if (file.exists() && JOptionPane.showConfirmDialog(this,
+                file.getName() + " already exists. Overwrite?", "Confirm",
+                JOptionPane.YES_NO_OPTION) != JOptionPane.YES_OPTION) {
+            return;
+        }
+        try {
+            ReportExporter.write(file, csv);
+            JOptionPane.showMessageDialog(this, "Exported to " + file.getAbsolutePath());
+        } catch (java.io.IOException ex) {
+            JOptionPane.showMessageDialog(this, "Could not write file: " + ex.getMessage(),
+                    "Export Failed", JOptionPane.ERROR_MESSAGE);
+        }
+    }
+    
+    /** Call after any change to books, members or borrowings. */
+    private void onDataChanged() {
+        unsavedChanges = true;
+        refreshAllTables();
+    }
+    
+    private void updateStatusBar() {
+        if (statusBar == null) return;
+        LibraryStatistics stats = new LibraryStatistics(books, members, borrowings, new Date());
+        statusBar.setText(stats.totalTitles() + " titles  |  " + stats.totalMembers() + " members  |  "
+                + stats.activeLoans() + " books on loan  |  " + stats.overdueLoans() + " overdue"
+                + (unsavedChanges ? "      ● Unsaved changes (Ctrl+S to save)" : "      Saved"));
+    }
+    
+    // ------------------------------------------------------------------ dashboard
+    
+    private JPanel createDashboardPanel() {
+        dashboardPanel = new JPanel(new BorderLayout(10, 10));
+        dashboardPanel.setBackground(LIGHT_PURPLE);
+        dashboardPanel.setBorder(BorderFactory.createEmptyBorder(10, 10, 10, 10));
+        refreshDashboard();
+        return dashboardPanel;
+    }
+    
+    private void refreshDashboard() {
+        if (dashboardPanel == null) return;
+        dashboardPanel.removeAll();
+        Date now = new Date();
+        borrowingService().refreshOverdueStatuses(now);
+        LibraryStatistics stats = new LibraryStatistics(books, members, borrowings, now);
+        
+        // --- summary cards
+        JPanel cards = new JPanel(new GridLayout(2, 4, 10, 10));
+        cards.setBackground(LIGHT_PURPLE);
+        cards.add(createStatCard("Book Titles", String.valueOf(stats.totalTitles()), DARK_PURPLE));
+        cards.add(createStatCard("Copies Available",
+                stats.availableCopies() + " / " + stats.totalCopies(), DARK_PURPLE));
+        cards.add(createStatCard("Copies On Loan",
+                String.format("%.0f%%", stats.utilisationPercent()), DARK_PURPLE));
+        cards.add(createStatCard("Members", String.valueOf(stats.totalMembers()), DARK_PURPLE));
+        cards.add(createStatCard("Active Loans", String.valueOf(stats.activeLoans()), DARK_PURPLE));
+        cards.add(createStatCard("Due in 3 Days", String.valueOf(stats.dueSoon(3)), new Color(180, 100, 0)));
+        cards.add(createStatCard("Overdue", String.valueOf(stats.overdueLoans()),
+                stats.overdueLoans() > 0 ? new Color(190, 30, 45) : DARK_PURPLE));
+        cards.add(createStatCard("Outstanding Fines", String.format("%.2f", stats.outstandingFines()),
+                stats.outstandingFines() > 0 ? new Color(190, 30, 45) : DARK_PURPLE));
+        cards.setPreferredSize(new Dimension(0, 210));
+        
+        // --- lower area: top books | books per genre | overdue loans
+        JPanel lower = new JPanel(new GridLayout(1, 3, 10, 10));
+        lower.setBackground(LIGHT_PURPLE);
+        
+        // most borrowed books
+        DefaultTableModel topModel = readOnlyModel(new String[]{"Title", "Times Borrowed"});
+        for (Map.Entry<Book, Integer> e : stats.mostBorrowedBooks(8)) {
+            topModel.addRow(new Object[]{e.getKey().getTitle(), e.getValue()});
+        }
+        lower.add(createDashboardSection("Most Borrowed Books", createSmallTable(topModel,
+                "No borrowing history yet")));
+        
+        // titles per genre
+        lower.add(createDashboardSection("Titles by Genre", createGenreChart(stats.titlesByGenre())));
+        
+        // overdue loans
+        DefaultTableModel overdueModel = readOnlyModel(new String[]{"Member", "Book", "Due", "Fine"});
+        SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd");
+        FineCalculator fc = new FineCalculator();
+        for (Borrowing b : stats.overdueList()) {
+            overdueModel.addRow(new Object[]{
+                memberName(b.getMemberId()), bookTitle(b.getBookIsbn()),
+                sdf.format(b.getDueDate()), String.format("%.2f", fc.calculateFine(b, now))});
+        }
+        lower.add(createDashboardSection("Overdue Loans", createSmallTable(overdueModel,
+                "Nothing is overdue ✓")));
+        
+        dashboardPanel.add(cards, BorderLayout.NORTH);
+        dashboardPanel.add(lower, BorderLayout.CENTER);
+        dashboardPanel.revalidate();
+        dashboardPanel.repaint();
+        updateStatusBar();
+    }
+    
+    private JPanel createStatCard(String title, String value, Color valueColor) {
+        JPanel card = new JPanel(new BorderLayout());
+        card.setBackground(WHITE_BG);
+        card.setBorder(BorderFactory.createCompoundBorder(
+            BorderFactory.createLineBorder(PRIMARY_PURPLE, 2),
+            BorderFactory.createEmptyBorder(12, 16, 12, 16)));
+        JLabel titleLabel = new JLabel(title);
+        titleLabel.setFont(new Font("Arial", Font.BOLD, 13));
+        titleLabel.setForeground(new Color(90, 90, 90));
+        JLabel valueLabel = new JLabel(value, SwingConstants.LEFT);
+        valueLabel.setFont(new Font("Arial", Font.BOLD, 32));
+        valueLabel.setForeground(valueColor);
+        card.add(titleLabel, BorderLayout.NORTH);
+        card.add(valueLabel, BorderLayout.CENTER);
+        return card;
+    }
+    
+    private JPanel createDashboardSection(String title, JComponent content) {
+        JPanel section = new JPanel(new BorderLayout(0, 6));
+        section.setBackground(LIGHT_PURPLE);
+        JLabel label = new JLabel(title);
+        label.setFont(new Font("Arial", Font.BOLD, 14));
+        label.setForeground(DARK_PURPLE);
+        section.add(label, BorderLayout.NORTH);
+        section.add(content, BorderLayout.CENTER);
+        return section;
+    }
+    
+    private DefaultTableModel readOnlyModel(String[] columns) {
+        return new DefaultTableModel(columns, 0) {
+            @Override
+            public boolean isCellEditable(int row, int column) {
+                return false;
+            }
+        };
+    }
+    
+    private JComponent createSmallTable(DefaultTableModel model, String emptyMessage) {
+        if (model.getRowCount() == 0) {
+            JLabel empty = new JLabel(emptyMessage, SwingConstants.CENTER);
+            empty.setOpaque(true);
+            empty.setBackground(WHITE_BG);
+            empty.setForeground(new Color(110, 110, 110));
+            empty.setFont(new Font("Arial", Font.ITALIC, 13));
+            empty.setBorder(BorderFactory.createLineBorder(DARK_PURPLE, 1));
+            return empty;
+        }
+        JTable table = new JTable(model);
+        configureTable(table);
+        JScrollPane scroll = new JScrollPane(table);
+        scroll.setBorder(BorderFactory.createLineBorder(DARK_PURPLE, 1));
+        scroll.getViewport().setBackground(WHITE_BG);
+        return scroll;
+    }
+    
+    /** Simple horizontal bar chart of titles per genre. */
+    private JComponent createGenreChart(Map<Book.BookGenre, Integer> data) {
+        JPanel chart = new JPanel() {
+            @Override
+            protected void paintComponent(Graphics g) {
+                super.paintComponent(g);
+                Graphics2D g2 = (Graphics2D) g.create();
+                g2.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+                g2.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+                int max = 1;
+                for (int v : data.values()) max = Math.max(max, v);
+                int rows = data.size();
+                int labelW = 100, pad = 12, rowH = Math.max(22, (getHeight() - 2 * pad) / Math.max(1, rows));
+                int y = pad;
+                g2.setFont(new Font("Arial", Font.PLAIN, 12));
+                FontMetrics fm = g2.getFontMetrics();
+                for (Map.Entry<Book.BookGenre, Integer> e : data.entrySet()) {
+                    String name = e.getKey().name().replace('_', ' ');
+                    name = name.charAt(0) + name.substring(1).toLowerCase();
+                    g2.setColor(BLACK_TEXT);
+                    g2.drawString(name, pad, y + (rowH + fm.getAscent()) / 2 - 4);
+                    int maxBar = getWidth() - labelW - 2 * pad - 30;
+                    int barW = e.getValue() == 0 ? 0 : Math.max(4, (int) ((double) e.getValue() / max * maxBar));
+                    g2.setColor(ACCENT_PURPLE);
+                    g2.fillRoundRect(pad + labelW, y + 4, barW, rowH - 10, 6, 6);
+                    g2.setColor(BLACK_TEXT);
+                    g2.drawString(String.valueOf(e.getValue()), pad + labelW + barW + 6,
+                            y + (rowH + fm.getAscent()) / 2 - 4);
+                    y += rowH;
+                }
+                g2.dispose();
+            }
+        };
+        chart.setBackground(WHITE_BG);
+        chart.setBorder(BorderFactory.createLineBorder(DARK_PURPLE, 1));
+        return chart;
+    }
+    
+    private String memberName(String memberId) {
+        for (Member m : members) if (m.getMemberId().equals(memberId)) return m.getName();
+        return memberId;
+    }
+    
+    private String bookTitle(String isbn) {
+        for (Book b : books) if (b.getIsbn().equals(isbn)) return b.getTitle();
+        return isbn;
+    }
+    
+    // ------------------------------------------------------------------ date helpers
+    
+    /** A due date is valid through the end of that day. */
+    private Date endOfDay(Date d) {
+        Calendar c = Calendar.getInstance();
+        c.setTime(d);
+        c.set(Calendar.HOUR_OF_DAY, 23);
+        c.set(Calendar.MINUTE, 59);
+        c.set(Calendar.SECOND, 59);
+        c.set(Calendar.MILLISECOND, 0);
+        return c.getTime();
+    }
+    
+    // ------------------------------------------------------------------ panels
     
     private JPanel createBooksPanel() {
         JPanel panel = new JPanel(new BorderLayout(10, 10));
@@ -143,20 +473,57 @@ public class LibraryManagementGUI extends JFrame {
         JButton addButton = createStyledButton("Add Book", ACCENT_PURPLE);
         JButton editButton = createStyledButton("Edit Book", ACCENT_PURPLE);
         JButton deleteButton = createStyledButton("Delete Book", ACCENT_PURPLE);
-        JButton searchButton = createStyledButton("Search", ACCENT_PURPLE);
         JButton refreshButton = createStyledButton("Refresh", ACCENT_PURPLE);
+        JButton exportButton = createStyledButton("Export CSV", ACCENT_PURPLE);
         
         addButton.addActionListener(e -> showBookForm(null));
         editButton.addActionListener(e -> editSelectedBook());
         deleteButton.addActionListener(e -> deleteSelectedBook());
-        searchButton.addActionListener(e -> searchBooks());
         refreshButton.addActionListener(e -> refreshBooksTable());
+        exportButton.addActionListener(e -> exportCsv("books.csv", ReportExporter.booksCsv(books)));
         
         buttonPanel.add(addButton);
         buttonPanel.add(editButton);
         buttonPanel.add(deleteButton);
-        buttonPanel.add(searchButton);
         buttonPanel.add(refreshButton);
+        buttonPanel.add(exportButton);
+        
+        // Search bar: live filter by ISBN / title / author, genre and availability
+        JPanel searchPanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 10, 5));
+        searchPanel.setBackground(LIGHT_PURPLE);
+        bookSearchField = createStyledTextField(24);
+        bookSearchField.setToolTipText("Search by ISBN, title or author");
+        bookSearchField.getDocument().addDocumentListener(new FilterListener(this::refreshBooksTable));
+        
+        Object[] genreItems = new Object[Book.BookGenre.values().length + 1];
+        genreItems[0] = ALL_GENRES;
+        System.arraycopy(Book.BookGenre.values(), 0, genreItems, 1, Book.BookGenre.values().length);
+        bookGenreFilter = createStyledComboBox(genreItems);
+        bookGenreFilter.addActionListener(e -> refreshBooksTable());
+        
+        bookAvailableOnly = new JCheckBox("Available only");
+        bookAvailableOnly.setOpaque(false);
+        bookAvailableOnly.setFont(new Font("Arial", Font.BOLD, 12));
+        bookAvailableOnly.addActionListener(e -> refreshBooksTable());
+        
+        JButton clearButton = createStyledButton("Clear Filters", Color.GRAY);
+        clearButton.addActionListener(e -> {
+            bookSearchField.setText("");
+            bookGenreFilter.setSelectedIndex(0);
+            bookAvailableOnly.setSelected(false);
+        });
+        
+        searchPanel.add(createStyledLabel("Search:"));
+        searchPanel.add(bookSearchField);
+        searchPanel.add(createStyledLabel("Genre:"));
+        searchPanel.add(bookGenreFilter);
+        searchPanel.add(bookAvailableOnly);
+        searchPanel.add(clearButton);
+        
+        JPanel north = new JPanel(new BorderLayout());
+        north.setBackground(LIGHT_PURPLE);
+        north.add(buttonPanel, BorderLayout.NORTH);
+        north.add(searchPanel, BorderLayout.SOUTH);
         
         // Table
         booksTable = new JTable();
@@ -167,7 +534,7 @@ public class LibraryManagementGUI extends JFrame {
         scrollPane.setBorder(BorderFactory.createLineBorder(DARK_PURPLE, 1));
         scrollPane.getViewport().setBackground(WHITE_BG);
         
-        panel.add(buttonPanel, BorderLayout.NORTH);
+        panel.add(north, BorderLayout.NORTH);
         panel.add(scrollPane, BorderLayout.CENTER);
         
         return panel;
@@ -185,17 +552,37 @@ public class LibraryManagementGUI extends JFrame {
         JButton addButton = createStyledButton("Add Member", ACCENT_PURPLE);
         JButton editButton = createStyledButton("Edit Member", ACCENT_PURPLE);
         JButton deleteButton = createStyledButton("Delete Member", ACCENT_PURPLE);
+        JButton historyButton = createStyledButton("View History", ACCENT_PURPLE);
         JButton refreshButton = createStyledButton("Refresh", ACCENT_PURPLE);
+        JButton exportButton = createStyledButton("Export CSV", ACCENT_PURPLE);
         
         addButton.addActionListener(e -> showMemberForm(null));
         editButton.addActionListener(e -> editSelectedMember());
         deleteButton.addActionListener(e -> deleteSelectedMember());
+        historyButton.addActionListener(e -> showMemberHistory());
         refreshButton.addActionListener(e -> refreshMembersTable());
+        exportButton.addActionListener(e -> exportCsv("members.csv", ReportExporter.membersCsv(members)));
         
         buttonPanel.add(addButton);
         buttonPanel.add(editButton);
         buttonPanel.add(deleteButton);
+        buttonPanel.add(historyButton);
         buttonPanel.add(refreshButton);
+        buttonPanel.add(exportButton);
+        
+        // Search bar
+        JPanel searchPanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 10, 5));
+        searchPanel.setBackground(LIGHT_PURPLE);
+        memberSearchField = createStyledTextField(24);
+        memberSearchField.setToolTipText("Search by member ID, name or email");
+        memberSearchField.getDocument().addDocumentListener(new FilterListener(this::refreshMembersTable));
+        searchPanel.add(createStyledLabel("Search:"));
+        searchPanel.add(memberSearchField);
+        
+        JPanel north = new JPanel(new BorderLayout());
+        north.setBackground(LIGHT_PURPLE);
+        north.add(buttonPanel, BorderLayout.NORTH);
+        north.add(searchPanel, BorderLayout.SOUTH);
         
         // Table
         membersTable = new JTable();
@@ -206,7 +593,7 @@ public class LibraryManagementGUI extends JFrame {
         scrollPane.setBorder(BorderFactory.createLineBorder(DARK_PURPLE, 1));
         scrollPane.getViewport().setBackground(WHITE_BG);
         
-        panel.add(buttonPanel, BorderLayout.NORTH);
+        panel.add(north, BorderLayout.NORTH);
         panel.add(scrollPane, BorderLayout.CENTER);
         
         return panel;
@@ -223,18 +610,47 @@ public class LibraryManagementGUI extends JFrame {
         
         JButton addButton = createStyledButton("Add Borrowing", ACCENT_PURPLE);
         JButton returnButton = createStyledButton("Return Book", ACCENT_PURPLE);
+        JButton renewButton = createStyledButton("Renew", ACCENT_PURPLE);
+        JButton payFineButton = createStyledButton("Pay Fine", ACCENT_PURPLE);
         JButton deleteButton = createStyledButton("Delete", ACCENT_PURPLE);
         JButton refreshButton = createStyledButton("Refresh", ACCENT_PURPLE);
+        JButton exportButton = createStyledButton("Export CSV", ACCENT_PURPLE);
         
         addButton.addActionListener(e -> showBorrowingForm());
         returnButton.addActionListener(e -> returnSelectedBook());
+        renewButton.addActionListener(e -> renewSelectedBorrowing());
+        payFineButton.addActionListener(e -> payFineForSelectedBorrowing());
         deleteButton.addActionListener(e -> deleteSelectedBorrowing());
         refreshButton.addActionListener(e -> refreshBorrowingsTable());
+        exportButton.addActionListener(e -> exportCsv("borrowings.csv",
+                ReportExporter.borrowingsCsv(borrowings, new Date())));
         
         buttonPanel.add(addButton);
         buttonPanel.add(returnButton);
+        buttonPanel.add(renewButton);
+        buttonPanel.add(payFineButton);
         buttonPanel.add(deleteButton);
         buttonPanel.add(refreshButton);
+        buttonPanel.add(exportButton);
+        
+        // Status filter
+        JPanel filterPanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 10, 5));
+        filterPanel.setBackground(LIGHT_PURPLE);
+        borrowingStatusFilter = createStyledComboBox(new String[]{"All", "Active", "Overdue", "Returned", "Unpaid Fines"});
+        borrowingStatusFilter.addActionListener(e -> refreshBorrowingsTable());
+        JLabel legend = new JLabel("Overdue loans are highlighted in red. Fine: " 
+                + String.format("%.2f", FineCalculator.getRatePerDay()) + " per day late. Max "
+                + Borrowing.MAX_RENEWALS + " renewals per loan.");
+        legend.setFont(new Font("Arial", Font.ITALIC, 12));
+        legend.setForeground(DARK_PURPLE);
+        filterPanel.add(createStyledLabel("Show:"));
+        filterPanel.add(borrowingStatusFilter);
+        filterPanel.add(legend);
+        
+        JPanel north = new JPanel(new BorderLayout());
+        north.setBackground(LIGHT_PURPLE);
+        north.add(buttonPanel, BorderLayout.NORTH);
+        north.add(filterPanel, BorderLayout.SOUTH);
         
         // Table
         borrowingsTable = new JTable();
@@ -245,10 +661,25 @@ public class LibraryManagementGUI extends JFrame {
         scrollPane.setBorder(BorderFactory.createLineBorder(DARK_PURPLE, 1));
         scrollPane.getViewport().setBackground(WHITE_BG);
         
-        panel.add(buttonPanel, BorderLayout.NORTH);
+        panel.add(north, BorderLayout.NORTH);
         panel.add(scrollPane, BorderLayout.CENTER);
         
         return panel;
+    }
+    
+    /** Runs a callback whenever a text field's content changes. */
+    private static class FilterListener implements javax.swing.event.DocumentListener {
+        private final Runnable action;
+        FilterListener(Runnable action) { this.action = action; }
+        @Override public void insertUpdate(javax.swing.event.DocumentEvent e) { action.run(); }
+        @Override public void removeUpdate(javax.swing.event.DocumentEvent e) { action.run(); }
+        @Override public void changedUpdate(javax.swing.event.DocumentEvent e) { action.run(); }
+    }
+    
+    private String nextMemberId() {
+        java.util.List<String> ids = new ArrayList<>();
+        for (Member m : members) ids.add(m.getMemberId());
+        return IdGenerator.next("MEM", ids, 1001);
     }
     
     private void configureTable(JTable table) {
@@ -268,6 +699,11 @@ public class LibraryManagementGUI extends JFrame {
                         isSelected, hasFocus, row, column);
                 c.setForeground(BLACK_TEXT);
                 c.setBackground(isSelected ? new Color(230, 230, 255) : WHITE_BG);
+                if (table == borrowingsTable && !isSelected && table.getColumnCount() > 6
+                        && "OVERDUE".equals(String.valueOf(table.getValueAt(row, 6)))) {
+                    c.setBackground(new Color(255, 226, 226));
+                    c.setForeground(new Color(150, 20, 30));
+                }
                 setHorizontalAlignment(SwingConstants.LEFT);
                 setFont(new Font("Arial", Font.PLAIN, 12));
                 return c;
@@ -375,16 +811,19 @@ public class LibraryManagementGUI extends JFrame {
     
     // Refresh table methods
     private void refreshBooksTable() {
+        if (booksTable == null) return;
         String[] columns = {"ISBN", "Title", "Author", "Genre", "Publication Date", "Total Copies", "Available"};
-        DefaultTableModel model = new DefaultTableModel(columns, 0) {
-            @Override
-            public boolean isCellEditable(int row, int column) {
-                return false; // Make table non-editable
-            }
-        };
+        DefaultTableModel model = readOnlyModel(columns);
         SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd");
         
-        for (Book book : books) {
+        Object genreSelection = bookGenreFilter == null ? null : bookGenreFilter.getSelectedItem();
+        Book.BookGenre genre = genreSelection instanceof Book.BookGenre ? (Book.BookGenre) genreSelection : null;
+        java.util.List<Book> visible = searchService().filter(
+                bookSearchField == null ? "" : bookSearchField.getText(),
+                genre,
+                bookAvailableOnly != null && bookAvailableOnly.isSelected());
+        
+        for (Book book : visible) {
             Object[] row = {
                 book.getIsbn(),
                 book.getTitle(),
@@ -402,16 +841,19 @@ public class LibraryManagementGUI extends JFrame {
     }
     
     private void refreshMembersTable() {
+        if (membersTable == null) return;
         String[] columns = {"Member ID", "Name", "Email", "Phone", "Type", "Registration Date", "Books Borrowed"};
-        DefaultTableModel model = new DefaultTableModel(columns, 0) {
-            @Override
-            public boolean isCellEditable(int row, int column) {
-                return false;
-            }
-        };
+        DefaultTableModel model = readOnlyModel(columns);
         SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd");
+        String keyword = memberSearchField == null ? "" : memberSearchField.getText().trim().toLowerCase();
         
         for (Member member : members) {
+            if (!keyword.isEmpty()
+                    && !String.valueOf(member.getMemberId()).toLowerCase().contains(keyword)
+                    && !String.valueOf(member.getName()).toLowerCase().contains(keyword)
+                    && !String.valueOf(member.getEmail()).toLowerCase().contains(keyword)) {
+                continue;
+            }
             Object[] row = {
                 member.getMemberId(),
                 member.getName(),
@@ -429,16 +871,31 @@ public class LibraryManagementGUI extends JFrame {
     }
     
     private void refreshBorrowingsTable() {
-        String[] columns = {"Borrow ID", "Book ISBN", "Member ID", "Borrow Date", "Due Date", "Return Date", "Status"};
-        DefaultTableModel model = new DefaultTableModel(columns, 0) {
-            @Override
-            public boolean isCellEditable(int row, int column) {
-                return false;
-            }
-        };
+        if (borrowingsTable == null) return;
+        String[] columns = {"Borrow ID", "Book ISBN", "Member ID", "Borrow Date", "Due Date",
+                            "Return Date", "Status", "Renewals", "Fine"};
+        DefaultTableModel model = readOnlyModel(columns);
         SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd");
+        Date now = new Date();
+        borrowingService().refreshOverdueStatuses(now);
+        FineCalculator fc = new FineCalculator();
+        String filter = borrowingStatusFilter == null ? "All" : (String) borrowingStatusFilter.getSelectedItem();
         
         for (Borrowing borrowing : borrowings) {
+            double fine = fc.currentFine(borrowing, now);
+            boolean show;
+            switch (filter) {
+                case "Active":   show = borrowing.getStatus() == Borrowing.BorrowingStatus.ACTIVE; break;
+                case "Overdue":  show = borrowing.getStatus() == Borrowing.BorrowingStatus.OVERDUE; break;
+                case "Returned": show = borrowing.getStatus() == Borrowing.BorrowingStatus.RETURNED; break;
+                case "Unpaid Fines": show = fine > 0 && !borrowing.isFinePaid(); break;
+                default:         show = true;
+            }
+            if (!show) continue;
+            
+            String fineText = fine <= 0 ? "-" : String.format("%.2f", fine)
+                    + (borrowing.getStatus() == Borrowing.BorrowingStatus.RETURNED
+                        ? (borrowing.isFinePaid() ? " (paid)" : " (unpaid)") : " (accruing)");
             Object[] row = {
                 borrowing.getBorrowingId(),
                 borrowing.getBookIsbn(),
@@ -446,7 +903,9 @@ public class LibraryManagementGUI extends JFrame {
                 sdf.format(borrowing.getBorrowDate()),
                 sdf.format(borrowing.getDueDate()),
                 borrowing.getReturnDate() != null ? sdf.format(borrowing.getReturnDate()) : "Not Returned",
-                borrowing.getStatus()
+                borrowing.getStatus(),
+                borrowing.getRenewalCount(),
+                fineText
             };
             model.addRow(row);
         }
@@ -459,6 +918,8 @@ public class LibraryManagementGUI extends JFrame {
         refreshBooksTable();
         refreshMembersTable();
         refreshBorrowingsTable();
+        refreshDashboard();
+        updateStatusBar();
     }
     
     // Book CRUD operations
@@ -580,6 +1041,24 @@ public class LibraryManagementGUI extends JFrame {
                     books.add(newBook);
                     JOptionPane.showMessageDialog(this, "Book added successfully!");
                 } else {
+                    // Total copies can't drop below the copies currently on loan
+                    if (totalCopies < book.getBorrowedCopies()) {
+                        JOptionPane.showMessageDialog(dialog, book.getBorrowedCopies()
+                            + " copies are currently on loan, so the total can't be lower than that!");
+                        return;
+                    }
+                    // Changing the ISBN must not clash with another book; loan records follow the new ISBN
+                    if (!isbn.equals(book.getIsbn())) {
+                        for (Book b : books) {
+                            if (b != book && b.getIsbn().equals(isbn)) {
+                                JOptionPane.showMessageDialog(dialog, "A book with this ISBN already exists!");
+                                return;
+                            }
+                        }
+                        for (Borrowing br : borrowings) {
+                            if (br.getBookIsbn().equals(book.getIsbn())) br.setBookIsbn(isbn);
+                        }
+                    }
                     // Update existing book
                     book.setIsbn(isbn);
                     book.setTitle(title);
@@ -590,7 +1069,7 @@ public class LibraryManagementGUI extends JFrame {
                     JOptionPane.showMessageDialog(this, "Book updated successfully!");
                 }
                 
-                refreshBooksTable();
+                onDataChanged();
                 dialog.dispose();
                 
             } catch (NumberFormatException ex) {
@@ -641,6 +1120,11 @@ public class LibraryManagementGUI extends JFrame {
         
         String isbn = (String) booksTable.getValueAt(selectedRow, 0);
         
+        if (borrowingService().bookHasOpenLoans(isbn)) {
+            JOptionPane.showMessageDialog(this, "Cannot delete a book that is currently on loan!");
+            return;
+        }
+        
         int confirm = JOptionPane.showConfirmDialog(this,
             "Are you sure you want to delete this book?",
             "Confirm Delete",
@@ -657,37 +1141,8 @@ public class LibraryManagementGUI extends JFrame {
             
             if (bookToDelete != null) {
                 books.remove(bookToDelete);
-                refreshBooksTable();
+                onDataChanged();
                 JOptionPane.showMessageDialog(this, "Book deleted successfully!");
-            }
-        }
-    }
-    
-    private void searchBooks() {
-        String searchTerm = JOptionPane.showInputDialog(this, "Enter search term (ISBN, Title, or Author):");
-        if (searchTerm == null || searchTerm.trim().isEmpty()) return;
-        
-        searchTerm = searchTerm.toLowerCase();
-        DefaultTableModel model = (DefaultTableModel) booksTable.getModel();
-        model.setRowCount(0);
-        
-        SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd");
-        
-        for (Book book : books) {
-            if (book.getIsbn().toLowerCase().contains(searchTerm) ||
-                book.getTitle().toLowerCase().contains(searchTerm) ||
-                book.getAuthor().toLowerCase().contains(searchTerm)) {
-                
-                Object[] row = {
-                    book.getIsbn(),
-                    book.getTitle(),
-                    book.getAuthor(),
-                    book.getGenre(),
-                    sdf.format(book.getPublicationDate()),
-                    book.getTotalCopies(),
-                    book.getAvailableCopies()
-                };
-                model.addRow(row);
             }
         }
     }
@@ -714,7 +1169,7 @@ public class LibraryManagementGUI extends JFrame {
         gbc.gridx = 1; gbc.gridy = 0;
         JTextField memberIdField = createStyledTextField(20);
         if (member != null) memberIdField.setText(member.getMemberId());
-        else memberIdField.setText("MEM" + (members.size() + 1001));
+        else memberIdField.setText(nextMemberId());
         panel.add(memberIdField, gbc);
         
         // Name
@@ -792,6 +1247,15 @@ public class LibraryManagementGUI extends JFrame {
                     return;
                 }
                 
+                if (!InputValidator.isValidEmail(email)) {
+                    JOptionPane.showMessageDialog(dialog, "Please enter a valid email address (e.g. name@example.com)!");
+                    return;
+                }
+                if (!InputValidator.isValidPhone(phone)) {
+                    JOptionPane.showMessageDialog(dialog, "Please enter a valid phone number (7-15 digits)!");
+                    return;
+                }
+                
                 if (member == null) {
                     // Check for duplicate member ID
                     for (Member m : members) {
@@ -806,6 +1270,18 @@ public class LibraryManagementGUI extends JFrame {
                     members.add(newMember);
                     JOptionPane.showMessageDialog(this, "Member added successfully!");
                 } else {
+                    // Changing the ID must not clash with another member; loan records follow the new ID
+                    if (!memberId.equals(member.getMemberId())) {
+                        for (Member m : members) {
+                            if (m != member && m.getMemberId().equals(memberId)) {
+                                JOptionPane.showMessageDialog(dialog, "A member with this ID already exists!");
+                                return;
+                            }
+                        }
+                        for (Borrowing br : borrowings) {
+                            if (br.getMemberId().equals(member.getMemberId())) br.setMemberId(memberId);
+                        }
+                    }
                     // Update existing member
                     member.setMemberId(memberId);
                     member.setName(name);
@@ -816,7 +1292,7 @@ public class LibraryManagementGUI extends JFrame {
                     JOptionPane.showMessageDialog(this, "Member updated successfully!");
                 }
                 
-                refreshMembersTable();
+                onDataChanged();
                 dialog.dispose();
                 
             } catch (Exception ex) {
@@ -866,16 +1342,7 @@ public class LibraryManagementGUI extends JFrame {
         String memberId = (String) membersTable.getValueAt(selectedRow, 0);
         
         // Check if member has active borrowings
-        boolean hasActiveBorrowings = false;
-        for (Borrowing borrowing : borrowings) {
-            if (borrowing.getMemberId().equals(memberId) && 
-                borrowing.getStatus() == Borrowing.BorrowingStatus.ACTIVE) {
-                hasActiveBorrowings = true;
-                break;
-            }
-        }
-        
-        if (hasActiveBorrowings) {
+        if (borrowingService().hasOpenLoans(memberId)) {
             JOptionPane.showMessageDialog(this, 
                 "Cannot delete member with active book borrowings!");
             return;
@@ -897,7 +1364,7 @@ public class LibraryManagementGUI extends JFrame {
             
             if (memberToDelete != null) {
                 members.remove(memberToDelete);
-                refreshMembersTable();
+                onDataChanged();
                 JOptionPane.showMessageDialog(this, "Member deleted successfully!");
             }
         }
@@ -995,55 +1462,25 @@ public class LibraryManagementGUI extends JFrame {
                 Date borrowDate = (Date) borrowDateSpinner.getValue();
                 Date dueDate = (Date) dueDateSpinner.getValue();
                 
+                // Due date counts through the end of the chosen day
+                dueDate = endOfDay(dueDate);
+                
                 // Validate dates
                 if (dueDate.before(borrowDate)) {
                     JOptionPane.showMessageDialog(dialog, "Due date must be after borrow date!");
                     return;
                 }
                 
-                // Find book and member
-                Book selectedBook = null;
-                Member selectedMember = null;
-                
-                for (Book book : books) {
-                    if (book.getIsbn().equals(bookIsbn)) {
-                        selectedBook = book;
-                        break;
-                    }
-                }
-                
-                for (Member member : members) {
-                    if (member.getMemberId().equals(memberId)) {
-                        selectedMember = member;
-                        break;
-                    }
-                }
-                
-                if (selectedBook == null || selectedMember == null) {
-                    JOptionPane.showMessageDialog(dialog, "Book or member not found!");
+                // The service enforces availability, the borrow limit, duplicate loans and unpaid fines
+                try {
+                    borrowingService().borrow(bookIsbn, memberId, borrowDate, dueDate);
+                } catch (IllegalArgumentException | IllegalStateException ex) {
+                    JOptionPane.showMessageDialog(dialog, ex.getMessage(), "Cannot Borrow Book",
+                            JOptionPane.WARNING_MESSAGE);
                     return;
                 }
                 
-                // Check if book is available
-                if (selectedBook.getAvailableCopies() <= 0) {
-                    JOptionPane.showMessageDialog(dialog, "No copies available for this book!");
-                    return;
-                }
-                
-                // Create borrowing record
-                String borrowingId = "BOR" + (borrowings.size() + 1001);
-                Borrowing newBorrowing = new Borrowing(borrowingId, bookIsbn, memberId, borrowDate, dueDate);
-                
-                // Update book and member
-                selectedBook.borrowCopy();
-                selectedMember.incrementBorrowedCount();
-                
-                borrowings.add(newBorrowing);
-                
-                refreshBooksTable();
-                refreshMembersTable();
-                refreshBorrowingsTable();
-                
+                onDataChanged();
                 dialog.dispose();
                 JOptionPane.showMessageDialog(this, "Book borrowed successfully!");
                 
@@ -1064,69 +1501,90 @@ public class LibraryManagementGUI extends JFrame {
     }
     
     private void returnSelectedBook() {
-        int selectedRow = borrowingsTable.getSelectedRow();
-        if (selectedRow == -1) {
-            JOptionPane.showMessageDialog(this, "Please select a borrowing record to return!");
-            return;
-        }
+        Borrowing selected = getSelectedBorrowing("Please select a borrowing record to return!");
+        if (selected == null) return;
         
-        String borrowingId = (String) borrowingsTable.getValueAt(selectedRow, 0);
-        Borrowing borrowingToReturn = null;
-        
-        for (Borrowing borrowing : borrowings) {
-            if (borrowing.getBorrowingId().equals(borrowingId) && 
-                borrowing.getStatus() == Borrowing.BorrowingStatus.ACTIVE) {
-                borrowingToReturn = borrowing;
-                break;
-            }
-        }
-        
-        if (borrowingToReturn == null) {
+        if (!selected.isOpen()) {
             JOptionPane.showMessageDialog(this, "Selected book is already returned or not active!");
             return;
         }
         
-        int confirm = JOptionPane.showConfirmDialog(this,
-            "Are you sure you want to return this book?",
-            "Confirm Return",
-            JOptionPane.YES_NO_OPTION);
+        Date now = new Date();
+        double fine = new FineCalculator().fineBetween(selected.getDueDate(), now);
+        String message = "Are you sure you want to return this book?";
+        if (fine > 0) {
+            message += String.format("\n\nThis book is late. A fine of %.2f will be charged.", fine);
+        }
         
-        if (confirm == JOptionPane.YES_OPTION) {
-            // Find and update the book
-            for (Book book : books) {
-                if (book.getIsbn().equals(borrowingToReturn.getBookIsbn())) {
-                    book.returnCopy();
-                    break;
-                }
+        int confirm = JOptionPane.showConfirmDialog(this, message, "Confirm Return",
+                JOptionPane.YES_NO_OPTION);
+        if (confirm != JOptionPane.YES_OPTION) return;
+        
+        try {
+            double charged = borrowingService().returnBook(selected.getBorrowingId(), now);
+            onDataChanged();
+            if (charged > 0) {
+                JOptionPane.showMessageDialog(this,
+                    String.format("Book returned. Late fine charged: %.2f\nUse \"Pay Fine\" once it has been collected.", charged),
+                    "Book Returned", JOptionPane.WARNING_MESSAGE);
+            } else {
+                JOptionPane.showMessageDialog(this, "Book returned successfully!");
             }
-            
-            // Find and update the member
-            for (Member member : members) {
-                if (member.getMemberId().equals(borrowingToReturn.getMemberId())) {
-                    member.decrementBorrowedCount();
-                    break;
-                }
-            }
-            
-            // Update borrowing record
-            borrowingToReturn.returnBook();
-            
-            refreshBooksTable();
-            refreshMembersTable();
-            refreshBorrowingsTable();
-            
-            JOptionPane.showMessageDialog(this, "Book returned successfully!");
+        } catch (RuntimeException ex) {
+            JOptionPane.showMessageDialog(this, ex.getMessage(), "Cannot Return", JOptionPane.ERROR_MESSAGE);
+        }
+    }
+    
+    private void renewSelectedBorrowing() {
+        Borrowing selected = getSelectedBorrowing("Please select a borrowing record to renew!");
+        if (selected == null) return;
+        
+        String input = JOptionPane.showInputDialog(this,
+            "Extend the due date by how many days?\n(Renewal " + (selected.getRenewalCount() + 1)
+                + " of " + Borrowing.MAX_RENEWALS + ")",
+            String.valueOf(BorrowingService.DEFAULT_RENEWAL_DAYS));
+        if (input == null) return;
+        
+        try {
+            int days = Integer.parseInt(input.trim());
+            Date newDue = borrowingService().renew(selected.getBorrowingId(), days, new Date());
+            onDataChanged();
+            JOptionPane.showMessageDialog(this, "Renewed. New due date: "
+                    + new SimpleDateFormat("yyyy-MM-dd").format(newDue));
+        } catch (NumberFormatException ex) {
+            JOptionPane.showMessageDialog(this, "Please enter a whole number of days!");
+        } catch (RuntimeException ex) {
+            JOptionPane.showMessageDialog(this, ex.getMessage(), "Cannot Renew", JOptionPane.ERROR_MESSAGE);
+        }
+    }
+    
+    private void payFineForSelectedBorrowing() {
+        Borrowing selected = getSelectedBorrowing("Please select a borrowing record with a fine!");
+        if (selected == null) return;
+        
+        if (selected.isOpen()) {
+            JOptionPane.showMessageDialog(this,
+                "Fines are settled after the book is returned. Return the book first.");
+            return;
+        }
+        
+        int confirm = JOptionPane.showConfirmDialog(this,
+            String.format("Record a payment of %.2f for %s?", selected.getFineAmount(), selected.getMemberId()),
+            "Confirm Payment", JOptionPane.YES_NO_OPTION);
+        if (confirm != JOptionPane.YES_OPTION) return;
+        
+        try {
+            borrowingService().payFine(selected.getBorrowingId());
+            onDataChanged();
+            JOptionPane.showMessageDialog(this, "Fine marked as paid.");
+        } catch (RuntimeException ex) {
+            JOptionPane.showMessageDialog(this, ex.getMessage(), "Cannot Record Payment", JOptionPane.ERROR_MESSAGE);
         }
     }
     
     private void deleteSelectedBorrowing() {
-        int selectedRow = borrowingsTable.getSelectedRow();
-        if (selectedRow == -1) {
-            JOptionPane.showMessageDialog(this, "Please select a borrowing record to delete!");
-            return;
-        }
-        
-        String borrowingId = (String) borrowingsTable.getValueAt(selectedRow, 0);
+        Borrowing selected = getSelectedBorrowing("Please select a borrowing record to delete!");
+        if (selected == null) return;
         
         int confirm = JOptionPane.showConfirmDialog(this,
             "Are you sure you want to delete this borrowing record?",
@@ -1134,36 +1592,81 @@ public class LibraryManagementGUI extends JFrame {
             JOptionPane.YES_NO_OPTION);
         
         if (confirm == JOptionPane.YES_OPTION) {
-            Borrowing borrowingToDelete = null;
-            for (Borrowing borrowing : borrowings) {
-                if (borrowing.getBorrowingId().equals(borrowingId)) {
-                    borrowingToDelete = borrowing;
-                    break;
-                }
-            }
-            
-            if (borrowingToDelete != null) {
-                // If book is not returned, update book and member counts
-                if (borrowingToDelete.getStatus() == Borrowing.BorrowingStatus.ACTIVE) {
-                    for (Book book : books) {
-                        if (book.getIsbn().equals(borrowingToDelete.getBookIsbn())) {
-                            book.returnCopy();
-                            break;
-                        }
-                    }
-                    
-                    for (Member member : members) {
-                        if (member.getMemberId().equals(borrowingToDelete.getMemberId())) {
-                            member.decrementBorrowedCount();
-                            break;
-                        }
-                    }
-                }
-                
-                borrowings.remove(borrowingToDelete);
-                refreshAllTables();
-                JOptionPane.showMessageDialog(this, "Borrowing record deleted successfully!");
-            }
+            // Open loans put the copy back and fix the member's borrowed count
+            borrowingService().deleteRecord(selected.getBorrowingId());
+            onDataChanged();
+            JOptionPane.showMessageDialog(this, "Borrowing record deleted successfully!");
         }
+    }
+    
+    /** The borrowing selected in the table, or null (after showing the given message). */
+    private Borrowing getSelectedBorrowing(String noSelectionMessage) {
+        int selectedRow = borrowingsTable.getSelectedRow();
+        if (selectedRow == -1) {
+            JOptionPane.showMessageDialog(this, noSelectionMessage);
+            return null;
+        }
+        String borrowingId = (String) borrowingsTable.getValueAt(selectedRow, 0);
+        return borrowingService().findBorrowing(borrowingId);
+    }
+    
+    // Member borrowing history
+    private void showMemberHistory() {
+        int selectedRow = membersTable.getSelectedRow();
+        if (selectedRow == -1) {
+            JOptionPane.showMessageDialog(this, "Please select a member to view their history!");
+            return;
+        }
+        String memberId = (String) membersTable.getValueAt(selectedRow, 0);
+        BorrowingService service = borrowingService();
+        Date now = new Date();
+        service.refreshOverdueStatuses(now);
+        FineCalculator fc = new FineCalculator();
+        SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd");
+        
+        DefaultTableModel model = readOnlyModel(new String[]{"Borrow ID", "Book", "Borrowed", "Due",
+                "Returned", "Status", "Fine"});
+        int open = 0;
+        double owed = 0;
+        java.util.List<Borrowing> loans = service.getLoansForMember(memberId);
+        for (Borrowing b : loans) {
+            double fine = fc.currentFine(b, now);
+            if (b.isOpen()) open++;
+            if (fine > 0 && !b.isFinePaid()) owed += fine;
+            model.addRow(new Object[]{
+                b.getBorrowingId(), bookTitle(b.getBookIsbn()), sdf.format(b.getBorrowDate()),
+                sdf.format(b.getDueDate()),
+                b.getReturnDate() == null ? "-" : sdf.format(b.getReturnDate()),
+                b.getStatus(), fine > 0 ? String.format("%.2f", fine) : "-"});
+        }
+        
+        JDialog dialog = new JDialog(this, "Borrowing History - " + memberName(memberId), true);
+        dialog.setSize(780, 420);
+        dialog.setLocationRelativeTo(this);
+        dialog.getContentPane().setBackground(LIGHT_PURPLE);
+        dialog.setLayout(new BorderLayout(10, 10));
+        
+        JLabel summary = new JLabel(String.format("  %d loans in total  |  %d currently out  |  Fines owed: %.2f",
+                loans.size(), open, owed));
+        summary.setFont(new Font("Arial", Font.BOLD, 13));
+        summary.setForeground(DARK_PURPLE);
+        summary.setBorder(BorderFactory.createEmptyBorder(10, 10, 0, 10));
+        
+        JTable table = new JTable(model);
+        configureTable(table);
+        JScrollPane scroll = new JScrollPane(table);
+        scroll.setBorder(BorderFactory.createEmptyBorder(0, 10, 10, 10));
+        scroll.getViewport().setBackground(WHITE_BG);
+        
+        JButton close = createStyledButton("Close", Color.GRAY);
+        close.addActionListener(e -> dialog.dispose());
+        JPanel south = new JPanel(new FlowLayout(FlowLayout.CENTER));
+        south.setBackground(LIGHT_PURPLE);
+        south.add(close);
+        
+        dialog.add(summary, BorderLayout.NORTH);
+        dialog.add(scroll, BorderLayout.CENTER);
+        dialog.add(south, BorderLayout.SOUTH);
+        dialog.setVisible(true);
     }
 }
