@@ -1,6 +1,3 @@
-package com.mycompany.projectfinal;
-
-
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -17,7 +14,7 @@ import static org.mockito.Mockito.*;
 import static org.mockito.ArgumentMatchers.*;
 
 @ExtendWith(MockitoExtension.class)
-class BorrowingServiceTest {
+class BorrowingServiceMockitoTest {
 
     @Mock
     List<Book> books;
@@ -65,5 +62,6 @@ class BorrowingServiceTest {
         verify(borrowings).add(any(Borrowing.class));
         assertNotNull(result);
         assertEquals("978", result.getBookIsbn());
+        
     }
 }
