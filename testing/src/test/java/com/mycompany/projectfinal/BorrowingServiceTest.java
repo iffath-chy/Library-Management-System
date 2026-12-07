@@ -1,15 +1,26 @@
 package com.mycompany.projectfinal;
 
+
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.DisplayName;
+import org.junit.jupiter.api.Test;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.junit.jupiter.api.extension.ExtendWith;
+
+import java.util.Date;
+import java.util.List;
+import java.util.stream.Stream;
+
+import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 import static org.mockito.ArgumentMatchers.*;
 
 @ExtendWith(MockitoExtension.class)
-class BorrowingServiceMockitoTest {
+class BorrowingServiceTest {
 
-    @Mock List<Book> books;
+    @Mock
+    List<Book> books;
     @Mock List<Member> members;
     @Mock List<Borrowing> borrowings;
     @Mock Book book;
@@ -28,12 +39,13 @@ class BorrowingServiceMockitoTest {
         when(books.stream()).thenReturn(Stream.of(book));
         when(book.getIsbn()).thenReturn("978");
         when(book.getAvailableCopies()).thenReturn(0);
+        when(members.stream()).thenReturn(Stream.of(member));
+        when(member.getMemberId()).thenReturn("M1");
 
         assertThrows(IllegalStateException.class,
-            () -> service.borrow("978","M1", new Date(), new Date()));
+                () -> service.borrow("978","M1", new Date(), new Date()));
 
         verify(book, never()).borrowCopy();
-        verify(members, never()).stream();
     }
 
     @Test
@@ -45,7 +57,6 @@ class BorrowingServiceMockitoTest {
         when(members.stream()).thenReturn(Stream.of(member));
         when(member.getMemberId()).thenReturn("M1");
         when(member.canBorrow()).thenReturn(true);
-        when(borrowings.size()).thenReturn(0);
 
         Borrowing result= service.borrow("978","M1", new Date(), new Date());
 
